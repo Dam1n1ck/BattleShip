@@ -1,7 +1,9 @@
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 final class Game {
     static final int SIZE = 10;
@@ -42,9 +44,24 @@ final class Game {
         }
     }
 
+    private static Set<Cell> surroundingWater(List<Cell> ship) {
+        Set<Cell> neighbors = new HashSet<>();
+        for (Cell deck : ship) {
+            for (int row = Math.max(0, deck.row() - 1); row <= Math.min(SIZE - 1, deck.row() + 1); row++) {
+                for (int column = Math.max(0, deck.column() - 1);
+                        column <= Math.min(SIZE - 1, deck.column() + 1); column++) {
+                    neighbors.add(new Cell(row, column));
+                }
+            }
+        }
+        neighbors.removeAll(ship);
+        return neighbors;
+    }
+
     static final class Board {
         private final List<List<Cell>> ships = new ArrayList<>();
         private final boolean[] fired = new boolean[SIZE * SIZE];
+        private final boolean[] cleared = new boolean[SIZE * SIZE];
 
         int nextLength() {
             return full() ? 0 : FLEET[ships.size()];
@@ -133,7 +150,7 @@ final class Game {
         Mark mark(Cell cell) {
             List<Cell> ship = shipAt(cell);
             if (ship.isEmpty()) {
-                return fired[cell.index()] ? Mark.MISS : Mark.WATER;
+                return fired[cell.index()] || cleared[cell.index()] ? Mark.MISS : Mark.WATER;
             }
             if (!fired[cell.index()]) {
                 return Mark.SHIP;
@@ -150,7 +167,13 @@ final class Game {
             if (ship.isEmpty()) {
                 return new Shot(Outcome.MISS, List.of());
             }
-            return isSunk(ship) ? new Shot(Outcome.SUNK, ship) : new Shot(Outcome.HIT, List.of());
+            if (!isSunk(ship)) {
+                return new Shot(Outcome.HIT, List.of());
+            }
+            for (Cell neighbor : surroundingWater(ship)) {
+                cleared[neighbor.index()] = true;
+            }
+            return new Shot(Outcome.SUNK, ship);
         }
 
         private List<Cell> shipAt(Cell cell) {
@@ -169,6 +192,7 @@ final class Game {
 
     static final class Radar {
         private final Mark[] marks = new Mark[SIZE * SIZE];
+        private final boolean[] cleared = new boolean[SIZE * SIZE];
         private final int[] remaining = {0, 4, 3, 2, 1};
         private int shipsLeft = FLEET.length;
 
@@ -177,7 +201,12 @@ final class Game {
         }
 
         Mark mark(Cell cell) {
-            return marks[cell.index()];
+            Mark mark = marks[cell.index()];
+            return mark == Mark.WATER && cleared[cell.index()] ? Mark.MISS : mark;
+        }
+
+        boolean hasShot(Cell cell) {
+            return marks[cell.index()] != Mark.WATER;
         }
 
         int shipsLeft() {
@@ -185,7 +214,7 @@ final class Game {
         }
 
         void record(Cell target, Shot shot) {
-            if (mark(target) != Mark.WATER) {
+            if (hasShot(target)) {
                 throw new IllegalArgumentException("Повторный выстрел");
             }
             if (shot.outcome() != Outcome.SUNK) {
@@ -205,6 +234,9 @@ final class Game {
             }
             for (Cell cell : cells) {
                 marks[cell.index()] = Mark.SUNK;
+            }
+            for (Cell neighbor : surroundingWater(cells)) {
+                cleared[neighbor.index()] = true;
             }
             remaining[length]--;
             shipsLeft--;
@@ -258,11 +290,16 @@ final class Game {
     }
 
     boolean canShoot(int player, Cell target) {
-        return phase == Phase.PLAYING && turn == player && radars[player].mark(target) == Mark.WATER;
+        return isTurn(player) && radars[player].mark(target) == Mark.WATER;
+    }
+
+    private boolean isTurn(int player) {
+        return phase == Phase.PLAYING && turn == player;
     }
 
     Shot shootAtBoard(int player, Cell target) {
-        if (!canShoot(player, target)) {
+        // Older clients can still fire into water that newer clients mark automatically.
+        if (!isTurn(player) || radars[player].hasShot(target)) {
             throw new IllegalArgumentException("Сейчас нельзя стрелять в эту клетку");
         }
         Shot shot = boards[1 - player].receive(target);
@@ -271,7 +308,7 @@ final class Game {
     }
 
     void resolve(int player, Cell target, Shot shot) {
-        if (!canShoot(player, target)) {
+        if (!isTurn(player)) {
             throw new IllegalArgumentException("Ход вне очереди");
         }
         Radar radar = radars[player];
